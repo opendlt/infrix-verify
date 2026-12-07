@@ -50,6 +50,15 @@ func (r *Report) checkPolicyReevaluation(bundle *evidence.EvidenceBundle, parsed
 		r.add(name, CheckFail, "bundle did not parse")
 		return false
 	}
+	if detail, withheld := notCheckedWithheld(bundle, evidence.MemberPolicyEvaluations); withheld {
+		r.add(name, CheckSkip, detail+"; G0 is not credited")
+		return false
+	}
+	if detail, withheld := notCheckedWithheld(bundle, evidence.MemberPolicyDecisions); withheld {
+		// the recorded decisions are the veto computeGovernanceLevel reads (a recorded denial is never credited G0): withheld, it cannot be read
+		r.add(name, CheckSkip, detail+": a recorded denial cannot be ruled out; G0 is not credited")
+		return false
+	}
 	evals := bundle.PolicyEvaluations
 	if len(evals) == 0 {
 		r.add(name, CheckSkip, "the bundle carries no content-addressed policy to re-evaluate; G0 is not credited")

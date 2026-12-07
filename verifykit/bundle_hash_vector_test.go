@@ -23,7 +23,22 @@ import (
 const (
 	bundleHashVectorJSON = `{"id":"ev-vector","type":"evidence_bundle","intentId":"intent-vector","planId":"plan-vector","outcomeId":"outcome-vector","outcomeRecordId":"outcome-vector","chain":{"intentId":"intent-vector","links":null,"stateRoot":[7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7],"chainHash":[12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12],"createdAt":"2026-11-26T12:00:00Z"},"stateRoot":[7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7],"anchorStatus":"unanchored","planContentHash":[14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14],"anchorCandidateDigest":[10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10],"level":"anchored","policyDecisions":[{"timestamp":"2026-11-26T12:00:00Z","policyType":"intent:transfer","scopeKey":"acc://a.acme","decision":"allow","ruleId":"r1","auditMsg":"","blockHeight":9}],"approvalEvidence":[{"stageId":"s1","identity":"acc://a.acme","role":"approver","planHash":[11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11],"signedAt":"2026-11-26T12:00:00Z"}],"stepOutcomes":[{"stageId":"s1","plannedGas":1000,"actualGas":1000,"gasDrift":-0.1,"status":"success","outputHash":[13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13],"ghostStatusMatch":false,"gasConsumed":900,"gasByCategory":{"compute":250,"crypto":50,"storage":600}}],"bundleHash":[66,205,16,14,35,33,114,106,172,61,236,254,58,64,132,226,86,87,216,223,57,174,158,196,26,107,207,159,14,126,254,150],"chainVerified":false,"bundleHashRule":2,"outcomeDigest":[10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10],"sealedBlockHeight":4242,"state":"created","createdAt":"2026-11-26T12:00:00Z","updatedAt":"2026-11-26T12:00:00Z"}`
 	bundleHashVectorHex  = "42cd100e2321726aac3decfe3a4084e25657d8df39ae9ec41a6bcf9f0e7efe96"
+	// bundleHashMemberDigestsVectorHex is the same bundle sealed under rule 3 (brief 2c-28dc): every member through its digest
+	bundleHashMemberDigestsVectorHex = "f1b4c62421252aa0819e15bd1d1e0536dc1bb585688afd0933718f8ae626f1dc"
 )
+
+// The same bundle relabelled rule 3 recomputes to the shared rule-3 vector under the pinned schema (brief 2c-28dc).
+func TestTheSharedRule3VectorRecomputesUnderThePinnedSchema(t *testing.T) {
+	var b evidence.EvidenceBundle
+	if err := json.Unmarshal([]byte(bundleHashVectorJSON), &b); err != nil {
+		t.Fatal(err)
+	}
+	b.BundleHashRule = evidence.BundleHashRuleMemberDigests
+	got, err := b.ComputeBundleHash()
+	if err != nil || hex.EncodeToString(got[:]) != bundleHashMemberDigestsVectorHex {
+		t.Fatalf("rule-3 BundleHash = %x (%v) under the pinned schema, the shared vector says %s", got, err, bundleHashMemberDigestsVectorHex)
+	}
+}
 
 func TestTheSharedBundleHashVectorRecomputesUnderThePinnedSchema(t *testing.T) {
 	var b evidence.EvidenceBundle

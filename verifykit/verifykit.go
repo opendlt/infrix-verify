@@ -146,6 +146,11 @@ type Report struct {
 
 	// legacyHashRule is set when the bundle recomputed under the legacy rule (checkBundleHash).
 	legacyHashRule bool
+	// sealUnchecked is set when the bundle was redacted for a disclosure tier under a rule that seals no member digests (checkBundleHash):
+	// its seal cannot be recomputed, so nothing is credited and the report is not verified, and nothing calls it changed (brief 2c-28dc).
+	sealUnchecked bool
+	// planBindingWithheld is set when a disclosure tier withheld the approvals the plan hash binds to (checkPlanHashBinding).
+	planBindingWithheld bool
 
 	// platform-review-3 Epic 2: the layered verification truth, identical
 	// to the fields the Nexus proof inspector surfaces. CryptographicallyVerified
@@ -527,6 +532,12 @@ func (r *Report) integrityHolds() bool {
 					passed = true
 					continue
 				}
+				// a plan hash whose approval witness a disclosure tier withheld is not checked, and nothing rests on it: no level reads the
+				// plan hash, and G1/G2 read the withheld approvals, which are not credited (brief 2c-28dc)
+				if name == "plan_hash_binding" && c.Status == CheckSkip && r.planBindingWithheld {
+					passed = true
+					continue
+				}
 				if c.Status != CheckPass {
 					return false
 				}
@@ -589,6 +600,11 @@ func (r *Report) checkPlanHashBinding(pkg *evidence.PortableEvidencePackage, bun
 		r.add("plan_hash_binding", CheckFail, "PlanHash is zero")
 		return
 	}
+	if detail, withheld := notCheckedWithheld(bundle, evidence.MemberApprovalEvidence); withheld {
+		r.planBindingWithheld = true
+		r.add("plan_hash_binding", CheckSkip, detail+": the plan hash's approval witness is withheld, so nothing is claimed of the plan hash")
+		return
+	}
 	var nonZero int
 	for _, ae := range bundle.ApprovalEvidence {
 		if ae.PlanHash == ([32]byte{}) {
@@ -628,6 +644,12 @@ func (r *Report) checkBundleHash(bundle *evidence.EvidenceBundle, ok bool) {
 		r.add("bundle_hash", CheckFail, "bundle did not parse")
 		return
 	}
+	if bundle.Redaction != nil && bundle.BundleHashRule != evidence.BundleHashRuleMemberDigests {
+		r.sealUnchecked = true
+		r.add("bundle_hash", CheckSkip, fmt.Sprintf("not checked: the bundle was redacted for %s (withholding %s) and its bundle hash rule %d seals no member digests, so its seal cannot be recomputed from what it carries; nothing is credited",
+			redactionTier(bundle.Redaction.Tier), withheldNames(bundle), bundle.BundleHashRule))
+		return
+	}
 	got, err := bundle.ComputeBundleHash()
 	if err != nil {
 		r.add("bundle_hash", CheckFail, "recompute bundle hash: "+err.Error())
@@ -640,6 +662,11 @@ func (r *Report) checkBundleHash(bundle *evidence.EvidenceBundle, ok bool) {
 	if !bundle.BundleHashCoversSealedDigests() {
 		r.legacyHashRule = true
 		r.add("bundle_hash", CheckPass, "the content recomputes to BundleHash under the LEGACY rule the bundle was sealed under, which does not cover its outcome digest, step gas, plan content hash or sealed height: "+OutcomeNotSealed+" (the outcome is proven only by a matching replay)")
+		return
+	}
+	if bundle.Redaction != nil {
+		r.add("bundle_hash", CheckPass, fmt.Sprintf("the sealed content (outcome digest, anchor candidate, plan content hash, sealed height, step gas) recomputes to BundleHash; redacted for %s: %s recomputed from the digests the bundle carries, their content not checked",
+			redactionTier(bundle.Redaction.Tier), withheldNames(bundle)))
 		return
 	}
 	r.add("bundle_hash", CheckPass, "the sealed content (outcome digest, anchor candidate, plan content hash, sealed height, step gas) recomputes to BundleHash")
@@ -661,6 +688,10 @@ func (r *Report) checkOutcomeDigestBinding(pkg *evidence.PortableEvidencePackage
 	if checkStatusOf(r, "bundle_hash") == CheckPass && bundle.BundleHashCoversSealedDigests() {
 		r.OutcomeDigestSealed = true
 		r.add("outcome_digest_binding", CheckPass, "outcome digest bound to the bundle and sealed into its BundleHash")
+		return
+	}
+	if r.sealUnchecked {
+		r.add("outcome_digest_binding", CheckSkip, "not checked: the outcome digest's seal is not recomputable for a bundle redacted under rule "+fmt.Sprint(bundle.BundleHashRule))
 		return
 	}
 	if r.legacyHashRule {
@@ -774,6 +805,10 @@ func (r *Report) checkStateInclusion(bundle *evidence.EvidenceBundle, parsed boo
 		r.add("state_inclusion", CheckSkip, "bundle did not parse")
 		return stateVerdict{}
 	}
+	if detail, withheld := notCheckedWithheld(bundle, evidence.MemberStorageProofs); withheld {
+		r.add("state_inclusion", CheckSkip, detail+": no key is proven (L1/L2 not credited)")
+		return stateVerdict{}
+	}
 	v := checkStateProofs(bundle)
 	switch {
 	case v.Failure != "":
@@ -795,6 +830,10 @@ func (r *Report) checkStateInclusion(bundle *evidence.EvidenceBundle, parsed boo
 func (r *Report) checkApprovalSignatures(pkg *evidence.PortableEvidencePackage, bundle *evidence.EvidenceBundle, parsed bool) bool {
 	if !parsed {
 		r.add("approval_signatures", CheckSkip, "bundle did not parse")
+		return false
+	}
+	if detail, withheld := notCheckedWithheld(bundle, evidence.MemberApprovalEvidence); withheld {
+		r.add("approval_signatures", CheckSkip, detail+" (governance caps at G0)")
 		return false
 	}
 	v := checkApprovalSignatures(bundle, pkg.PlanHash)
@@ -883,6 +922,10 @@ func (r *Report) checkL0Anchor(ctx context.Context, bundle *evidence.EvidenceBun
 // verify fails the check with its reason, and governance stays at G1. LIVE: otherwise an injected confirmer re-reads the proof from its
 // source (source live-query). It returns whether the proofs are confirmed and whether the embedded route confirmed them.
 func (r *Report) checkExternalProof(ctx context.Context, bundle *evidence.EvidenceBundle, opts Options) (confirmed, embedded bool) {
+	if detail, withheld := notCheckedWithheld(bundle, evidence.MemberExternalProofs); withheld {
+		r.add("external_proof", CheckSkip, detail+": no external proof is confirmed")
+		return false, false
+	}
 	if len(bundle.ExternalProofs) == 0 {
 		r.add("external_proof", CheckSkip, "bundle references no external proof")
 		return false, false
@@ -948,7 +991,7 @@ func (r *Report) finalizeLevels(proof assurance.ProofLevel, gov assurance.Govern
 	r.AssuranceMultiplier = class.Multiplier()
 	r.Tier = proof.String() + "/" + gov.String()
 
-	verified := !r.hasFailures()
+	verified := !r.hasFailures() && !r.sealUnchecked
 	if require != nil {
 		met := proof >= require.Proof && gov >= require.Governance
 		r.RequireMet = &met

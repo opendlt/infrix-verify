@@ -835,9 +835,34 @@ func (r *Report) checkStateRootProof(ctx context.Context, bundle *evidence.Evide
 	}
 }
 
+// AnchoringProfileID is the id of the trust profile a node's anchoring step names: the binding of the authority that witnesses its anchors
+// (an L0 network, or bookkeeping:<operator> for a node that anchors to no L0). A bundle records it among its trust assumptions.
+const AnchoringProfileID = "anchoring"
+
+// anchoringBindingDetail names the anchoring binding a bundle records (its "anchoring" trust assumption: profile name and detail), so a skipped
+// L0 anchor check says what the bundle's anchors stood on instead of only that L0 confirmed nothing. A bundle that records none says so.
+func anchoringBindingDetail(bundle *evidence.EvidenceBundle) string {
+	if bundle != nil {
+		for _, ta := range bundle.TrustAssumptions {
+			if ta.ProfileID != AnchoringProfileID {
+				continue
+			}
+			name := strings.TrimSpace(ta.ProfileName)
+			if name == "" {
+				name = ta.ProfileID
+			}
+			if d := strings.TrimSpace(ta.Detail); d != "" {
+				return fmt.Sprintf("its anchoring binding is %s (%s)", name, d)
+			}
+			return fmt.Sprintf("its anchoring binding is %s", name)
+		}
+	}
+	return "it records no anchoring binding"
+}
+
 func (r *Report) checkL0Anchor(ctx context.Context, bundle *evidence.EvidenceBundle, anchored bool, confirmer L0AnchorConfirmer) bool {
 	if !anchored {
-		r.add("l0_anchor", CheckSkip, "bundle is not anchored")
+		r.add("l0_anchor", CheckSkip, "bundle is not anchored; "+anchoringBindingDetail(bundle))
 		return false
 	}
 	if confirmer == nil {

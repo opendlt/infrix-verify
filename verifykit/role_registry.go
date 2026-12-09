@@ -8,9 +8,9 @@ package verifykit
 
 import (
 	"fmt"
-	"slices"
 
 	"github.com/opendlt/infrix-schema/evidence"
+	"github.com/opendlt/infrix-schema/policyeval"
 )
 
 // THE ROLE REGISTRY, RECOMPUTED (infrix-core L3112; infrix-schema evidence/role_registry.go). A bundle whose policies read actor::role carries
@@ -22,6 +22,27 @@ import (
 // VerifyRoleRegistryProof checks p against stateRoot and returns each proven holder's global roles in record form (empty for a holder proven
 // to hold none).
 func VerifyRoleRegistryProof(stateRoot [32]byte, p *evidence.RoleRegistryProof) (map[string][]string, error) {
+	recs, err := VerifyRoleRegistryRecords(stateRoot, p)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]string, len(recs))
+	for h, r := range recs {
+		out[h] = r.Roles
+	}
+	return out, nil
+}
+
+// ProvenRoleRecord is what a verified role record proves of one holder: its global roles in record form and its emergency bindings in force
+// (infrix-core L3042, 2c-28dv), both empty for a holder proven to have no leaf.
+type ProvenRoleRecord struct {
+	Roles     []string
+	Emergency []policyeval.EmergencyBinding
+}
+
+// VerifyRoleRegistryRecords checks p against stateRoot and returns each proven holder's record: its global roles and the emergency bindings its
+// leaf commits to (evidence.RoleRecordLeaf.RecordHash recomputes the leaf from both), from which actor::emergency_admin() is re-decided.
+func VerifyRoleRegistryRecords(stateRoot [32]byte, p *evidence.RoleRegistryProof) (map[string]ProvenRoleRecord, error) {
 	if p == nil {
 		return nil, fmt.Errorf("no role registry proof")
 	}
@@ -32,16 +53,16 @@ func VerifyRoleRegistryProof(stateRoot [32]byte, p *evidence.RoleRegistryProof) 
 		return nil, fmt.Errorf("the role registry root: %w", err)
 	}
 	leaf := func(l *evidence.RoleRecordLeaf) error {
-		if l.Holder == "" || l.Holder != evidence.CanonicalRoleHolder(l.Holder) {
-			return fmt.Errorf("a registry leaf names the holder %q, not in canonical form", l.Holder)
+		// the leaf in record form (a holder with a global role or an emergency binding) and the hash it commits to: the v1 record over its
+		// roles, or the v2 record over its roles and emergency bindings (evidence.RoleRecordContentHash)
+		h, err := l.RecordHash()
+		if err != nil {
+			return err
 		}
-		if len(l.Roles) == 0 || !slices.Equal(l.Roles, evidence.CanonicalRoles(l.Roles)) {
-			return fmt.Errorf("the registry leaf of %s carries the roles %q, not a non-empty set in record form", l.Holder, l.Roles)
-		}
-		return VerifyAccountInclusion(p.RegistryRoot, &evidence.AccountInclusionProof{Contract: l.Holder, ContractRoot: evidence.RoleRecordHash(l.Roles),
+		return VerifyAccountInclusion(p.RegistryRoot, &evidence.AccountInclusionProof{Contract: l.Holder, ContractRoot: h,
 			Index: l.Index, Leaves: p.Leaves, Siblings: l.Siblings})
 	}
-	out := make(map[string][]string, len(p.Records))
+	out := make(map[string]ProvenRoleRecord, len(p.Records))
 	for _, rec := range p.Records {
 		h := rec.Holder
 		if h == "" || h != evidence.CanonicalRoleHolder(h) {
@@ -57,7 +78,11 @@ func VerifyRoleRegistryProof(stateRoot [32]byte, p *evidence.RoleRegistryProof) 
 			if err := leaf(rec.Held); err != nil {
 				return nil, fmt.Errorf("the role record of %s: %w", h, err)
 			}
-			out[h] = append([]string(nil), rec.Held.Roles...)
+			r := ProvenRoleRecord{Roles: append([]string{}, rec.Held.Roles...)}
+			for _, b := range rec.Held.Emergency {
+				r.Emergency = append(r.Emergency, policyeval.EmergencyBinding(b))
+			}
+			out[h] = r
 			continue
 		}
 		// no leaf names h
@@ -94,7 +119,7 @@ func VerifyRoleRegistryProof(stateRoot [32]byte, p *evidence.RoleRegistryProof) 
 				return nil, fmt.Errorf("the absence of %s: no leaf after it, but the leaf before it is at %d of %d, not the last", h, rec.Before.Index, p.Leaves)
 			}
 		}
-		out[h] = []string{}
+		out[h] = ProvenRoleRecord{Roles: []string{}}
 	}
 	return out, nil
 }

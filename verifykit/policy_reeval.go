@@ -69,10 +69,11 @@ func (r *Report) checkPolicyReevaluation(bundle *evidence.EvidenceBundle, parsed
 
 	// actor::role operands are answered only from the role registry proven against the bundle's StateRoot (infrix-core L3112): a proof that
 	// does not recompute FAILS; an actor it does not cover leaves actor::role unproven, exactly as the subject-only context refuses it
-	var provenRoles map[string][]string
+	// actor::emergency_admin() (infrix-core L3042, 2c-28dv) is answered from the same proof: the emergency bindings the actor's leaf commits to
+	var provenRoles map[string]ProvenRoleRecord
 	if bundle.RoleRegistryProof != nil {
 		var err error
-		if provenRoles, err = VerifyRoleRegistryProof(bundle.StateRoot, bundle.RoleRegistryProof); err != nil {
+		if provenRoles, err = VerifyRoleRegistryRecords(bundle.StateRoot, bundle.RoleRegistryProof); err != nil {
 			r.add(name, CheckFail, fmt.Sprintf("the role registry proof does not verify against the bundle's state root: %v", err))
 			return false
 		}
@@ -120,11 +121,12 @@ func (r *Report) checkPolicyReevaluation(bundle *evidence.EvidenceBundle, parsed
 			}
 			res.Pinned = ok
 		}
-		roles, proven := provenRoles[evidence.CanonicalRoleHolder(ev.Subject.Actor)]
+		rec, proven := provenRoles[evidence.CanonicalRoleHolder(ev.Subject.Actor)]
 		if proven {
 			provedActors++
 		}
-		out, err := doc.Decide(&policyeval.ProvenRolesContext{Subject: subjectOf(ev.Subject), ActorRoles: roles, ActorProven: proven, ProvenPages: provenPages, ProvenBooks: provenBooks})
+		out, err := doc.Decide(&policyeval.ProvenRolesContext{Subject: subjectOf(ev.Subject), ActorRoles: rec.Roles, ActorProven: proven,
+			ActorEmergency: rec.Emergency, ProvenPages: provenPages, ProvenBooks: provenBooks})
 		if err != nil {
 			if undecided == "" {
 				undecided = fmt.Sprintf("policy %d (%s) cannot be re-evaluated offline: %v", i, ev.PolicyType, err)

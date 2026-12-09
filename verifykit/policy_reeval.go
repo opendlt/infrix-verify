@@ -196,8 +196,12 @@ func (r *Report) checkPolicyReevaluation(bundle *evidence.EvidenceBundle, parsed
 	return true
 }
 
+// subjectOf is the policyeval.Subject an evaluation was decided over: every field the bundle's subject carries, the intent's facts (goal
+// type, asset count, constraint count; infrix-core L3328) included, so an intent:: rule is re-run over the facts the bundle seals and the plan
+// hash binds.
 func subjectOf(s evidence.PolicySubject) policyeval.Subject {
-	return policyeval.Subject{Actor: s.Actor, Contract: s.Contract, Function: s.Function, BlockHeight: s.BlockHeight, Amount: s.Amount}
+	return policyeval.Subject{Actor: s.Actor, Contract: s.Contract, Function: s.Function, BlockHeight: s.BlockHeight, Amount: s.Amount,
+		GoalType: s.GoalType, AssetCount: s.AssetCount, ConstraintCount: s.ConstraintCount}
 }
 
 // verifiedKeyPages is the key pages (URL, lower case) the bundle proves under the verifier's pin, each with its proven entries, from its approval

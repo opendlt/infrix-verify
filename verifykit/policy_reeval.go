@@ -30,8 +30,8 @@ type PolicyReevaluation struct {
 	Pinned bool `json:"pinned"`
 }
 
-// checkPolicyReevaluation re-runs every content-addressed policy the bundle says its plan was decided under, with policyeval (the node's
-// own evaluator body), over the subject the bundle commits to, and reports whether every one ALLOWS. A recorded decision is never read for
+// checkPolicyReevaluation re-runs every content-addressed policy the bundle says its plan was decided under (a policy document, or a
+// composition of them: a composed set, an override past a denial), with policyeval (the node's own evaluator, combination and precedence bodies), over the subject the bundle commits to, and reports whether every one ALLOWS. A recorded decision is never read for
 // it. G0 is credited only when this returns true.
 //
 // The check FAILS (the bundle lies) when a policy's content does not hash to its PolicyRef.Hash (BD-06), when the content is not a valid
@@ -101,13 +101,15 @@ func (r *Report) checkPolicyReevaluation(bundle *evidence.EvidenceBundle, parsed
 			r.add(name, CheckFail, fmt.Sprintf("policy %d (%s): content hashes to %x, not its PolicyRef.Hash %x", i, ev.PolicyType, got, ev.Policy.Hash))
 			return false
 		}
-		doc, err := policyeval.DecodeDocument(ev.Policy.Content)
+		// a policy document, or a composition of them (infrix-core L3042 (b): a composed set's decision, an override admitted past a denial):
+		// a composition re-runs every member and the combination with the node's own bodies (policyeval.Combine, policyeval.Precedence)
+		doc, err := policyeval.DecodeEvaluable(ev.Policy.Content)
 		if err != nil {
 			r.add(name, CheckFail, fmt.Sprintf("policy %d (%s): %v", i, ev.PolicyType, err))
 			return false
 		}
-		if doc.Type != ev.PolicyType {
-			r.add(name, CheckFail, fmt.Sprintf("policy %d: the evaluation names type %q, the policy document is type %q", i, ev.PolicyType, doc.Type))
+		if doc.PolicyType() != ev.PolicyType {
+			r.add(name, CheckFail, fmt.Sprintf("policy %d: the evaluation names type %q, the policy document is type %q", i, ev.PolicyType, doc.PolicyType()))
 			return false
 		}
 		if pins != nil {

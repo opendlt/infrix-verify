@@ -9,7 +9,7 @@ module github.com/opendlt/infrix-verify
 
 go 1.25.7
 
-require github.com/opendlt/infrix-schema v0.7.2-0.20261209023955-c93dea443ef1
+require github.com/opendlt/infrix-schema v0.7.2-0.20261209072150-84159e122c20
 
 require golang.org/x/sys v0.42.0 // indirect
 

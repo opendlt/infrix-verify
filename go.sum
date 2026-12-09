@@ -37,6 +37,8 @@ github.com/opendlt/infrix-schema v0.7.2-0.20261207150513-b5ba87009712 h1:3U5+st/
 github.com/opendlt/infrix-schema v0.7.2-0.20261207150513-b5ba87009712/go.mod h1:OoF2gfDsX6psP8o08fcp0xAIUA8UrwvbXcokKlY5hVg=
 github.com/opendlt/infrix-schema v0.7.2-0.20261209023955-c93dea443ef1 h1:wgdCvJAdnS7SXseuM01RjaGPWQ1SOLO/2vU4k5YpAd0=
 github.com/opendlt/infrix-schema v0.7.2-0.20261209023955-c93dea443ef1/go.mod h1:OoF2gfDsX6psP8o08fcp0xAIUA8UrwvbXcokKlY5hVg=
+github.com/opendlt/infrix-schema v0.7.2-0.20261209072150-84159e122c20 h1:foPybP4kMeHYB71a/VhMRYkpN+/OvMCbGzwxonfAsBk=
+github.com/opendlt/infrix-schema v0.7.2-0.20261209072150-84159e122c20/go.mod h1:OoF2gfDsX6psP8o08fcp0xAIUA8UrwvbXcokKlY5hVg=
 github.com/piprate/json-gold v0.9.1 h1:6CHfM9gxglyRv2MdxxRLzLJQVRPWraVx4i+i5RluYfU=
 github.com/piprate/json-gold v0.9.1/go.mod h1:gcirrR3WDKegzR9SNouIB0uFhVqY2FXb2b46f4FN6Ec=
 github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=

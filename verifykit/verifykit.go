@@ -327,6 +327,10 @@ type Options struct {
 	// simulator pin, an earlier Kermit incarnation); the report names it. Neither is ever read from the bundle (native proof plan PN-01).
 	L0Network string
 	L0Pin     *consensus.Pin
+	// L0RootHistory are root-history links the RELYING PARTY passes beside a bundle (infrix-core L3077): when its pin refreshes the incarnation a proof
+	// was captured under (consensus.Pin.Refreshes), the proof's Directory element is carried by a link to a Directory root the refreshed pin certifies,
+	// so a refreshed pin never strands an older bundle. Never read from the bundle; parse a links file with ParseRootHistory.
+	L0RootHistory []l0proof.RootHistoryLink
 	// Clock is the relying party's own clock (brief 28bs row 6 (d), L3008 (d)). When set, every embedded Accumulate proof (the anchor chain,
 	// the key-page proofs, the governance execution and the external-proof chains) is held to CometBFT's trusting-period and clock-drift
 	// checks against it, and the report records that it was applied (Report.Clock). Nil means no clock: those checks are not made and the

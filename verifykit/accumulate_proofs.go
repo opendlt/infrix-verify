@@ -18,6 +18,7 @@ import (
 	"github.com/opendlt/infrix-schema/evidence"
 	"github.com/opendlt/infrix-verify/govproof"
 	"github.com/opendlt/infrix-verify/l0proof"
+	"github.com/opendlt/infrix-verify/l0proof/consensus"
 )
 
 // THE EMBEDDED ACCUMULATE PROOFS (the native proof plan, phases 5 and 7; brief 28bh).
@@ -37,7 +38,7 @@ func l0Opts(opts Options) l0proof.Options {
 	if network == "" {
 		network = l0proof.NetworkKermit
 	}
-	return l0proof.Options{Network: network, OverridePin: opts.L0Pin, Clock: opts.Clock}
+	return l0proof.Options{Network: network, OverridePin: opts.L0Pin, Clock: opts.Clock, RootHistory: opts.L0RootHistory}
 }
 
 // ClockReport is the relying party's clock as the verifier applied it to the embedded proofs (Report.Clock).
@@ -96,16 +97,46 @@ const PinFlagHint = "pass that network's pin explicitly (infrix verify --l0-pin 
 // network the verifier was told to use (brief 28bl row 1). Such a proof cannot be judged at all, because the verifier holds no trust root for it: it is
 // not credited, and the report names the pin the relying party must pass to judge it. It is never credited from the bundle. With an explicit pin, a
 // mismatch is a refusal (the proof's own verification fails), never this.
+//
+// A proof captured under an incarnation the held pin REFRESHES (consensus.Pin.Refreshes, infrix-core L3077) is judged through the Directory's root
+// history when the relying party passed root-history links (Options.L0RootHistory); with none it is not judged at all, and the report names the
+// links the relying party must pass (RootHistoryFlagHint), never a refusal of an honest old bundle. With an explicit pin the same holds.
 func unheldPin(incarnation string, opts Options) (string, bool) {
+	o := l0Opts(opts)
+	var pin consensus.Pin
+	if opts.L0Pin != nil {
+		pin = *opts.L0Pin
+	} else {
+		var err error
+		if pin, err = l0proof.CompiledPin(o.Network); err != nil {
+			return "", false
+		}
+	}
+	if incarnation == pin.ID() {
+		return "", false
+	}
+	if pin.RefreshesIncarnation(incarnation) {
+		if len(opts.L0RootHistory) > 0 {
+			return "", false
+		}
+		return fmt.Sprintf("captured under pin %s, which the %s pin %s refreshes: %s", shortPinID(incarnation), o.Network, shortPinID(pin.ID()), RootHistoryFlagHint), true
+	}
 	if opts.L0Pin != nil {
 		return "", false
 	}
-	o := l0Opts(opts)
-	pin, err := l0proof.CompiledPin(o.Network)
-	if err != nil || incarnation == pin.ID() {
-		return "", false
-	}
 	return fmt.Sprintf("captured under pin %s, which this verifier does not hold (its trust root is the compiled %s pin %s): %s", shortPinID(incarnation), o.Network, shortPinID(pin.ID()), PinFlagHint), true
+}
+
+// RootHistoryFlagHint is how a relying party judges a proof captured under an incarnation its pin refreshes (infrix-core L3077): it passes the
+// root-history links that carry the proof's Directory elements to a root the refreshed pin certifies.
+const RootHistoryFlagHint = "pass the root-history links that carry it to a Directory root the refreshed pin certifies (infrix verify --l0-root-history <links file>)"
+
+// rootHistoryNote names, for a pass, the incarnation a proof was refreshed from (empty when it was certified under the pin it was captured under).
+func rootHistoryNote(from string) string {
+	if from == "" {
+		return ""
+	}
+	return ", through the Directory's root history from pin " + shortPinID(from)
 }
 
 // shortPinID is a pin ID's identifying prefix for a report's prose ("pin:" and the first 16 hex characters, then an ellipsis): enough to tell
@@ -163,8 +194,8 @@ func (r *Report) checkEmbeddedL0Proof(bundle *evidence.EvidenceBundle, parsed, a
 	}
 	r.Clock = clockReportOf(res)
 	// the full identifiers go under their labelled keys; the prose names each by its prefix (brief 28bs row 1)
-	r.addPublic(name, CheckPass, fmt.Sprintf("batch root %s anchored by tx %s, certified at Directory height %d (%s network %s, pin %s)", shortHex(root[:]),
-		shortHex(res.TxHash), res.DirectoryHeight, pinNote, res.Network, shortPinID(res.Pin)),
+	r.addPublic(name, CheckPass, fmt.Sprintf("batch root %s anchored by tx %s, certified at Directory height %d (%s network %s, pin %s%s)", shortHex(root[:]),
+		shortHex(res.TxHash), res.DirectoryHeight, pinNote, res.Network, shortPinID(res.Pin), rootHistoryNote(res.RefreshedFrom)),
 		&PublicRefs{TxHash: fmt.Sprintf("%x", []byte(res.TxHash)), BatchRoot: fmt.Sprintf("%x", root[:]), DirectoryRoot: fmt.Sprintf("%x", []byte(res.DirectoryRoot)), PinID: res.Pin})
 	return true
 }

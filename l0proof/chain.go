@@ -100,6 +100,9 @@ type Options struct {
 	// Clock is the relying party's own clock; when set, CometBFT's trusting-period and clock-drift checks are enforced (RelyingPartyClock).
 	// Nil means no clock: the checks are not made and the Result records ClockApplied false.
 	Clock *RelyingPartyClock
+	// RootHistory are the root-history links the relying party passes beside a bundle, so a proof captured under an incarnation the pin refreshes
+	// is certified under the pin (roothistory.go, infrix-core L3077). Never read from a proof.
+	RootHistory []RootHistoryLink
 }
 
 // Result is the verdict. Verified is true only when every link was checked; otherwise Reason names the first link that failed, and nothing is credited.
@@ -112,6 +115,9 @@ type Result struct {
 	TxHash          Bytes  // the recomputed transaction hash
 	DirectoryRoot   Bytes  // the Directory BPT root the chain reached
 	DirectoryHeight int64  // the height of the certified Directory header
+	// RefreshedFrom is the incarnation the chain was captured under when it was certified through a root-history link under a pin that refreshes it
+	// (infrix-core L3077); empty when the chain was certified under the pin it was captured under.
+	RefreshedFrom string
 
 	// ClockApplied records whether the relying party's clock was applied (the trusting-period and drift checks enforced); false means the
 	// verdict is clock-unchecked. TrustingPeriod and MaxClockDrift are the bounds applied, and ClockNow the time, when it was.
@@ -127,7 +133,7 @@ type Result struct {
 func fail(r Result, format string, args ...any) Result {
 	r.Verified = false
 	r.Reason = fmt.Sprintf(format, args...)
-	r.TxHash, r.DirectoryRoot, r.DirectoryHeight = nil, nil, 0
+	r.TxHash, r.DirectoryRoot, r.DirectoryHeight, r.RefreshedFrom = nil, nil, 0, ""
 	r.ClockApplied, r.TrustingPeriod, r.MaxClockDrift, r.ClockNow, r.Clock = false, 0, 0, time.Time{}, nil
 	return r
 }
@@ -147,7 +153,7 @@ func Verify(c *L0ProofChain, exp Expectation, opts Options) Result {
 	if c == nil {
 		return fail(res, "no L0 proof chain")
 	}
-	if c.Incarnation != res.Pin {
+	if c.Incarnation != res.Pin && !pin.RefreshesIncarnation(c.Incarnation) {
 		return fail(res, "the chain was captured under incarnation %q, not the verifier's pin %q (%s)", c.Incarnation, res.Pin, pin.Network)
 	}
 	if len(exp.Leaf) == 0 || len(exp.Leaf) > lim.MaxTransactionBytes {
@@ -181,35 +187,16 @@ func Verify(c *L0ProofChain, exp Expectation, opts Options) Result {
 	if err != nil {
 		return fail(res, "entry path: %v", err)
 	}
-	rootAnchor, err := c.Directory.AnchorPath.Apply(partitionRoot, lim.MaxPathSteps)
+	// the Directory root is the AppHash of a header the pinned Directory validators certified: through the chain's own hop and trace, or, for a chain
+	// captured under an incarnation the pin refreshes, through a root-history link from the same element (roothistory.go)
+	cert, err := CertifyDirectory(pin, "the chain", c.Incarnation, &c.Directory, c.Consensus, partitionRoot, opts)
 	if err != nil {
-		return fail(res, "directory anchor path: %v", err)
+		return fail(res, "%v", err)
 	}
-	st, err := c.Directory.Ledger.State(&lim)
-	if err != nil {
-		return fail(res, "directory ledger: %v", err)
-	}
-	if st.ChainAnchor == nil || !bytes.Equal(st.ChainAnchor, rootAnchor) {
-		return fail(res, "the Directory root anchor %X is not the Directory ledger's chain %d anchor", rootAnchor, c.Directory.Ledger.Chain)
-	}
-	if !sameURL(st.URL, DirectoryLedgerURL) {
-		return fail(res, "the directory hop ends in %s, not the Directory ledger %s", st.URL, DirectoryLedgerURL)
-	}
-	if st.Type != accountTypeSystemLedger {
-		return fail(res, "the Directory ledger is type %d, not a system ledger", st.Type)
-	}
-	root := st.Root
-
-	// the Directory root is the AppHash of a header the pinned Directory validators certified
-	last, err := consensus.VerifyTrace(pin, c.Consensus, lim.Consensus)
-	if err != nil {
-		return fail(res, "consensus: %v", err)
-	}
-	if !bytes.Equal(last.Header.AppHash, root) {
-		return fail(res, "the Directory root %X is not the AppHash %X of the certified header at height %d", root, []byte(last.Header.AppHash), last.Header.Height)
-	}
+	root, last := cert.DirectoryRoot, cert.Header
+	res.RefreshedFrom = cert.RefreshedFrom
 	if opts.Clock != nil {
-		cv, err := checkClock(opts.Clock, pin, c.Consensus)
+		cv, err := checkClock(opts.Clock, pin, cert.Trace)
 		if err != nil {
 			return fail(res, "relying-party clock: %v", err)
 		}

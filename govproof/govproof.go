@@ -105,6 +105,9 @@ type KeyPageResult struct {
 	BlockTime       int64   // the partition block's time (Unix seconds), read from the proven ledger; 0 and named in Unproven when not proven
 	RootAnchor      []byte  // the partition's root-chain anchor at that block, read from the proven ledger (or, in the directory-root form, from the partition anchor)
 	DirectoryHeight int64
+	// RefreshedFrom is the incarnation the proof was captured under when it was certified through a root-history link under a pin that refreshes
+	// it (infrix-core L3077); empty when it was certified under the pin it was captured under.
+	RefreshedFrom string
 	// HeightProvenBy names what proves Height in the directory-root form (HeightByPartitionAnchor); empty in the ledger form, where the proven
 	// ledger states it.
 	HeightProvenBy string
@@ -193,7 +196,7 @@ func verifyAccountProof(p *KeyPageProof, opts l0proof.Options, kind string, deco
 	if p == nil {
 		return failKP(res, "no %s proof", kind)
 	}
-	if p.Incarnation != res.Pin {
+	if p.Incarnation != res.Pin && !pin.RefreshesIncarnation(p.Incarnation) {
 		return failKP(res, "the key-page proof was captured under incarnation %q, not the verifier's pin %q (%s)", p.Incarnation, res.Pin, pin.Network)
 	}
 	lim := limits(opts)
@@ -216,7 +219,7 @@ func verifyAccountProof(p *KeyPageProof, opts l0proof.Options, kind string, deco
 		return failKP(res, "the page proof names chain %d; it hands no chain up and must name 0", p.PageState.Chain)
 	}
 	if p.PartitionAnchor != nil || emptyAccountProof(&p.LedgerState) {
-		return verifyAtDirectoryRoot(p, res, pin, lim, ps)
+		return verifyAtDirectoryRoot(p, res, pin, lim, ps, opts)
 	}
 	if p.Partition != "" {
 		return failKP(res, "the ledger form names no partition label (the proven ledger names the partition); this proof names %q", p.Partition)
@@ -242,18 +245,14 @@ func verifyAccountProof(p *KeyPageProof, opts l0proof.Options, kind string, deco
 		return failKP(res, "the proof is labelled height %d but the proven ledger is at block %d", p.Height, ledger.Index)
 	}
 
-	// the BPT root reaches the Directory root, which the pinned validators certified
-	dirRoot, err := directoryRoot(&p.Directory, ps.Root, lim)
+	// the BPT root reaches the Directory root, which the pinned validators certified: through the proof's own hop and trace, or, for a proof
+	// captured under an incarnation the pin refreshes, through a root-history link from the same element (l0proof.CertifyDirectory, L3077)
+	cert, err := l0proof.CertifyDirectory(pin, "the key-page proof", p.Incarnation, &p.Directory, p.Consensus, ps.Root, opts)
 	if err != nil {
 		return failKP(res, "%v", err)
 	}
-	last, err := consensus.VerifyTrace(pin, p.Consensus, lim.Consensus)
-	if err != nil {
-		return failKP(res, "consensus: %v", err)
-	}
-	if !bytes.Equal(last.Header.AppHash, dirRoot) {
-		return failKP(res, "the Directory root %X is not the AppHash %X of the certified header at height %d", dirRoot, []byte(last.Header.AppHash), last.Header.Height)
-	}
+	last := cert.Header
+	res.RefreshedFrom = cert.RefreshedFrom
 	res.Verified = true
 	res.Form = FormLedger
 	res.Partition, res.Height, res.BlockTime = ledger.URL, ledger.Index, ledger.Time
@@ -270,29 +269,6 @@ func isPartitionLedger(u string) bool {
 	}
 	id := strings.TrimSuffix(strings.TrimPrefix(s, "acc://"), ".acme/ledger")
 	return id != "" && !strings.ContainsAny(id, "/.")
-}
-
-// directoryRoot applies the Directory hop to a partition value (a root or BPT anchor) and returns the Directory BPT root, with l0proof's rules: the hop
-// ends in the Directory ledger's named chain, and that account is the Directory's system ledger.
-func directoryRoot(h *l0proof.DirectoryHop, start []byte, lim *l0proof.Limits) ([]byte, error) {
-	rootAnchor, err := h.AnchorPath.Apply(start, lim.MaxPathSteps)
-	if err != nil {
-		return nil, fmt.Errorf("directory anchor path: %v", err)
-	}
-	st, err := h.Ledger.State(lim)
-	if err != nil {
-		return nil, fmt.Errorf("directory ledger: %v", err)
-	}
-	if st.ChainAnchor == nil || !bytes.Equal(st.ChainAnchor, rootAnchor) {
-		return nil, fmt.Errorf("the Directory root anchor %X is not the Directory ledger's chain %d anchor", rootAnchor, h.Ledger.Chain)
-	}
-	if !strings.EqualFold(st.URL, l0proof.DirectoryLedgerURL) {
-		return nil, fmt.Errorf("the directory hop ends in %s, not the Directory ledger %s", st.URL, l0proof.DirectoryLedgerURL)
-	}
-	if st.Type != accountTypeSystemLedger {
-		return nil, fmt.Errorf("the Directory ledger is type %d, not a system ledger", st.Type)
-	}
-	return st.Root, nil
 }
 
 // ApprovalTag opens the governance WriteData's single data item: ApprovalTag ‖ planHash (32 bytes) ‖ bundleID.

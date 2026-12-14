@@ -20,6 +20,10 @@ import (
 
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 	secpecdsa "github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
+	// PQ-SIGS: uncomment with the mldsa87 and slhdsaShake256s cases below, and add `require github.com/cloudflare/circl v1.6.4` to go.mod (the
+	// version Accumulate's AIP-057/AIP-061 MRs use). Check the verifier-isolation fence admits it.
+	// "github.com/cloudflare/circl/sign/mldsa/mldsa87"
+	// "github.com/cloudflare/circl/sign/slhdsa"
 )
 
 // THE ACCUMULATE USER SIGNATURE TYPES THIS VERIFIER CHECKS (core brief 28cq row 2, KNOWN-LIMITS L3185): every type an Infrix approval may be signed
@@ -37,6 +41,11 @@ var userSignatureTypes = map[string]uint64{
 	"eth":           10,
 	"rsaSha256":     14,
 	"ecdsaSha256":   15,
+	// PQ-SIGS: Accumulate AIP-057 (ML-DSA-87, MR !1316/!1317) and AIP-061 (SLH-DSA-SHAKE-256s, MR !1318), commented out until those MRs merge and
+	// infrix-core's pkg/auth approvalSignatureTypes carries them; a test in infrix-core holds this table equal to that one. Uncomment every PQ-SIGS
+	// site in infrix-verify and infrix-core together (grep -rn "PQ-SIGS").
+	// "mldsa87":         18,
+	// "slhdsaShake256s": 19,
 }
 
 // UserSignatureTypeNames is the user signature types this verifier checks, sorted.
@@ -147,6 +156,35 @@ func VerifyUserSignature(sigType string, pub, sig, metadataHash, messageHash []b
 			return fmt.Errorf("the %s signature does not verify", sigType)
 		}
 		return nil
+		// PQ-SIGS: uncomment with userSignatureTypes' mldsa87 and slhdsaShake256s entries. Checked as Accumulate checks them
+		// (protocol.MLDSA87Signature.Verify, protocol.VerifySLHDSAShake256sHash in MR !1318): the exact key and signature lengths, then FIPS 204 /
+		// FIPS 205 verification of the digest under Accumulate's context strings, "accumulate/sig/v1" for ML-DSA-87 and "accumulate/sig/slhdsa/v1"
+		// for SLH-DSA (the SHAKE-256s parameter set only). Re-check both strings against the merged MRs before uncommenting.
+		// case "mldsa87":
+		// 	if len(pub) != mldsa87.PublicKeySize || len(sig) != mldsa87.SignatureSize {
+		// 		return fmt.Errorf("a %s signature needs a %d-byte key and a %d-byte signature (have %d and %d)", sigType, mldsa87.PublicKeySize, mldsa87.SignatureSize, len(pub), len(sig))
+		// 	}
+		// 	var pk mldsa87.PublicKey
+		// 	if err := pk.UnmarshalBinary(pub); err != nil {
+		// 		return fmt.Errorf("the %s public key does not parse: %v", sigType, err)
+		// 	}
+		// 	if !mldsa87.Verify(&pk, digest[:], []byte("accumulate/sig/v1"), sig) {
+		// 		return fmt.Errorf("the %s signature does not verify", sigType)
+		// 	}
+		// 	return nil
+		// case "slhdsaShake256s":
+		// 	scheme := slhdsa.SHAKE_256s.Scheme()
+		// 	if len(pub) != scheme.PublicKeySize() || len(sig) != scheme.SignatureSize() {
+		// 		return fmt.Errorf("a %s signature needs a %d-byte key and a %d-byte signature (have %d and %d)", sigType, scheme.PublicKeySize(), scheme.SignatureSize(), len(pub), len(sig))
+		// 	}
+		// 	pk := slhdsa.PublicKey{ID: slhdsa.SHAKE_256s}
+		// 	if err := pk.UnmarshalBinary(pub); err != nil {
+		// 		return fmt.Errorf("the %s public key does not parse: %v", sigType, err)
+		// 	}
+		// 	if !slhdsa.Verify(&pk, slhdsa.NewMessage(digest[:]), sig, []byte("accumulate/sig/slhdsa/v1")) {
+		// 		return fmt.Errorf("the %s signature does not verify", sigType)
+		// 	}
+		// 	return nil
 	}
 	return fmt.Errorf("%w: %q", ErrUserSignatureTypeUnknown, sigType)
 }

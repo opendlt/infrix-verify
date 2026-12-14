@@ -25,6 +25,10 @@ func KeyHash(sigType string, pub []byte) ([]byte, error) {
 	case "ed25519", "legacyED25519", "rsaSha256", "ecdsaSha256":
 		h := sha256.Sum256(pub)
 		return h[:], nil
+		// PQ-SIGS: uncomment with usersig.go's post-quantum entries. Accumulate's protocol.PublicKeyHash is SHA-256 of the key for both (MR !1316/!1318).
+		// case "mldsa87", "slhdsaShake256s":
+		// 	h := sha256.Sum256(pub)
+		// 	return h[:], nil
 	case "rcd1":
 		if len(pub) != ed25519.PublicKeySize {
 			return nil, fmt.Errorf("an rcd1 key is %d bytes, not %d", ed25519.PublicKeySize, len(pub))

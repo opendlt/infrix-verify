@@ -195,9 +195,9 @@ func emptyAccountProof(a *l0proof.AccountProof) bool {
 	return len(a.MainState) == 0 && len(a.SecondaryState) == 0 && len(a.Chains) == 0 && a.Chain == 0 && len(a.Pending) == 0 && len(a.StatePath) == 0
 }
 
-// verifyAtDirectoryRoot checks a directory-root key-page proof. The page has already been decoded and its proven URL matched to the label (ps, page,
-// keyHashes); res carries the pin.
-func verifyAtDirectoryRoot(p *KeyPageProof, res KeyPageResult, pin *consensus.Pin, lim *l0proof.Limits, ps *l0proof.AccountState, page *l0proof.KeyPage, keyHashes [][]byte) KeyPageResult {
+// verifyAtDirectoryRoot checks a directory-root key-page or key-book proof. The account has already been decoded and its proven URL matched to the
+// label (ps); res carries the pin.
+func verifyAtDirectoryRoot(p *KeyPageProof, res KeyPageResult, pin *consensus.Pin, lim *l0proof.Limits, ps *l0proof.AccountState, opts l0proof.Options) KeyPageResult {
 	if !emptyAccountProof(&p.LedgerState) {
 		return failKP(res, "the proof carries both a partition ledger and a partition anchor; a key-page proof takes one form")
 	}
@@ -238,20 +238,15 @@ func verifyAtDirectoryRoot(p *KeyPageProof, res KeyPageResult, pin *consensus.Pi
 	if err != nil {
 		return failKP(res, "anchor entry path: %v", err)
 	}
-	dirRoot, err := directoryRoot(&p.Directory, dirAnchor, lim)
+	// the anchor reaches the Directory root under the pin: the proof's own hop and trace, or a root-history link (l0proof.CertifyDirectory, L3077)
+	cert, err := l0proof.CertifyDirectory(pin, "the key-page proof", p.Incarnation, &p.Directory, p.Consensus, dirAnchor, opts)
 	if err != nil {
 		return failKP(res, "%v", err)
 	}
-	last, err := consensus.VerifyTrace(pin, p.Consensus, lim.Consensus)
-	if err != nil {
-		return failKP(res, "consensus: %v", err)
-	}
-	if !bytes.Equal(last.Header.AppHash, dirRoot) {
-		return failKP(res, "the Directory root %X is not the AppHash %X of the certified header at height %d", dirRoot, []byte(last.Header.AppHash), last.Header.Height)
-	}
+	last := cert.Header
+	res.RefreshedFrom = cert.RefreshedFrom
 	res.Verified = true
 	res.Form = FormDirectoryRoot
-	res.Page = KeyPage{URL: page.URL, AcceptThreshold: page.AcceptThreshold, Version: page.Version, KeyHashes: keyHashes}
 	res.Partition = strings.ToLower(a.Source) + "/ledger"
 	res.Height, res.HeightProvenBy = a.MinorBlockIndex, HeightByPartitionAnchor
 	res.Unproven = []string{UnprovenBlockTime}

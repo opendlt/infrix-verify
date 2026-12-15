@@ -146,6 +146,11 @@ type Report struct {
 
 	// legacyHashRule is set when the bundle recomputed under the legacy rule (checkBundleHash).
 	legacyHashRule bool
+	// sealUnchecked is set when the bundle was redacted for a disclosure tier under a rule that seals no member digests (checkBundleHash):
+	// its seal cannot be recomputed, so nothing is credited and the report is not verified, and nothing calls it changed (brief 2c-28dc).
+	sealUnchecked bool
+	// planBindingWithheld is set when a disclosure tier withheld the approvals the plan hash binds to (checkPlanHashBinding).
+	planBindingWithheld bool
 
 	// platform-review-3 Epic 2: the layered verification truth, identical
 	// to the fields the Nexus proof inspector surfaces. CryptographicallyVerified
@@ -322,6 +327,10 @@ type Options struct {
 	// simulator pin, an earlier Kermit incarnation); the report names it. Neither is ever read from the bundle (native proof plan PN-01).
 	L0Network string
 	L0Pin     *consensus.Pin
+	// L0RootHistory are root-history links the RELYING PARTY passes beside a bundle (infrix-core L3077): when its pin refreshes the incarnation a proof
+	// was captured under (consensus.Pin.Refreshes), the proof's Directory element is carried by a link to a Directory root the refreshed pin certifies,
+	// so a refreshed pin never strands an older bundle. Never read from the bundle; parse a links file with ParseRootHistory.
+	L0RootHistory []l0proof.RootHistoryLink
 	// Clock is the relying party's own clock (brief 28bs row 6 (d), L3008 (d)). When set, every embedded Accumulate proof (the anchor chain,
 	// the key-page proofs, the governance execution and the external-proof chains) is held to CometBFT's trusting-period and clock-drift
 	// checks against it, and the report records that it was applied (Report.Clock). Nil means no clock: those checks are not made and the
@@ -388,7 +397,7 @@ func Verify(ctx context.Context, pkg *evidence.PortableEvidencePackage, opts Opt
 
 	// G0 is credited from this verifier's own re-evaluation of the bundle's content-addressed policies, never from a recorded decision
 	// (brief 28bi, native proof plan phase 6).
-	policyAllowed := report.checkPolicyReevaluation(&bundle, bundleParsed, opts.PinnedPolicies, pkg.PlanHash)
+	policyAllowed := report.checkPolicyReevaluation(&bundle, bundleParsed, opts.PinnedPolicies, pkg.PlanHash, opts)
 
 	// "Anchored" is the Merkle inclusion of the bundle hash THIS verifier recomputes into the batch root the anchor record names
 	// (brief 28bd row 2). The node-set anchorStatus field is never read for it.
@@ -527,6 +536,12 @@ func (r *Report) integrityHolds() bool {
 					passed = true
 					continue
 				}
+				// a plan hash whose approval witness a disclosure tier withheld is not checked, and nothing rests on it: no level reads the
+				// plan hash, and G1/G2 read the withheld approvals, which are not credited (brief 2c-28dc)
+				if name == "plan_hash_binding" && c.Status == CheckSkip && r.planBindingWithheld {
+					passed = true
+					continue
+				}
 				if c.Status != CheckPass {
 					return false
 				}
@@ -589,6 +604,11 @@ func (r *Report) checkPlanHashBinding(pkg *evidence.PortableEvidencePackage, bun
 		r.add("plan_hash_binding", CheckFail, "PlanHash is zero")
 		return
 	}
+	if detail, withheld := notCheckedWithheld(bundle, evidence.MemberApprovalEvidence); withheld {
+		r.planBindingWithheld = true
+		r.add("plan_hash_binding", CheckSkip, detail+": the plan hash's approval witness is withheld, so nothing is claimed of the plan hash")
+		return
+	}
 	var nonZero int
 	for _, ae := range bundle.ApprovalEvidence {
 		if ae.PlanHash == ([32]byte{}) {
@@ -628,6 +648,12 @@ func (r *Report) checkBundleHash(bundle *evidence.EvidenceBundle, ok bool) {
 		r.add("bundle_hash", CheckFail, "bundle did not parse")
 		return
 	}
+	if bundle.Redaction != nil && bundle.BundleHashRule != evidence.BundleHashRuleMemberDigests {
+		r.sealUnchecked = true
+		r.add("bundle_hash", CheckSkip, fmt.Sprintf("not checked: the bundle was redacted for %s (withholding %s) and its bundle hash rule %d seals no member digests, so its seal cannot be recomputed from what it carries; nothing is credited",
+			redactionTier(bundle.Redaction.Tier), withheldNames(bundle), bundle.BundleHashRule))
+		return
+	}
 	got, err := bundle.ComputeBundleHash()
 	if err != nil {
 		r.add("bundle_hash", CheckFail, "recompute bundle hash: "+err.Error())
@@ -640,6 +666,11 @@ func (r *Report) checkBundleHash(bundle *evidence.EvidenceBundle, ok bool) {
 	if !bundle.BundleHashCoversSealedDigests() {
 		r.legacyHashRule = true
 		r.add("bundle_hash", CheckPass, "the content recomputes to BundleHash under the LEGACY rule the bundle was sealed under, which does not cover its outcome digest, step gas, plan content hash or sealed height: "+OutcomeNotSealed+" (the outcome is proven only by a matching replay)")
+		return
+	}
+	if bundle.Redaction != nil {
+		r.add("bundle_hash", CheckPass, fmt.Sprintf("the sealed content (outcome digest, anchor candidate, plan content hash, sealed height, step gas) recomputes to BundleHash; redacted for %s: %s recomputed from the digests the bundle carries, their content not checked",
+			redactionTier(bundle.Redaction.Tier), withheldNames(bundle)))
 		return
 	}
 	r.add("bundle_hash", CheckPass, "the sealed content (outcome digest, anchor candidate, plan content hash, sealed height, step gas) recomputes to BundleHash")
@@ -661,6 +692,10 @@ func (r *Report) checkOutcomeDigestBinding(pkg *evidence.PortableEvidencePackage
 	if checkStatusOf(r, "bundle_hash") == CheckPass && bundle.BundleHashCoversSealedDigests() {
 		r.OutcomeDigestSealed = true
 		r.add("outcome_digest_binding", CheckPass, "outcome digest bound to the bundle and sealed into its BundleHash")
+		return
+	}
+	if r.sealUnchecked {
+		r.add("outcome_digest_binding", CheckSkip, "not checked: the outcome digest's seal is not recomputable for a bundle redacted under rule "+fmt.Sprint(bundle.BundleHashRule))
 		return
 	}
 	if r.legacyHashRule {
@@ -774,6 +809,10 @@ func (r *Report) checkStateInclusion(bundle *evidence.EvidenceBundle, parsed boo
 		r.add("state_inclusion", CheckSkip, "bundle did not parse")
 		return stateVerdict{}
 	}
+	if detail, withheld := notCheckedWithheld(bundle, evidence.MemberStorageProofs); withheld {
+		r.add("state_inclusion", CheckSkip, detail+": no key is proven (L1/L2 not credited)")
+		return stateVerdict{}
+	}
 	v := checkStateProofs(bundle)
 	switch {
 	case v.Failure != "":
@@ -795,6 +834,10 @@ func (r *Report) checkStateInclusion(bundle *evidence.EvidenceBundle, parsed boo
 func (r *Report) checkApprovalSignatures(pkg *evidence.PortableEvidencePackage, bundle *evidence.EvidenceBundle, parsed bool) bool {
 	if !parsed {
 		r.add("approval_signatures", CheckSkip, "bundle did not parse")
+		return false
+	}
+	if detail, withheld := notCheckedWithheld(bundle, evidence.MemberApprovalEvidence); withheld {
+		r.add("approval_signatures", CheckSkip, detail+" (governance caps at G0)")
 		return false
 	}
 	v := checkApprovalSignatures(bundle, pkg.PlanHash)
@@ -835,9 +878,34 @@ func (r *Report) checkStateRootProof(ctx context.Context, bundle *evidence.Evide
 	}
 }
 
+// AnchoringProfileID is the id of the trust profile a node's anchoring step names: the binding of the authority that witnesses its anchors
+// (an L0 network, or bookkeeping:<operator> for a node that anchors to no L0). A bundle records it among its trust assumptions.
+const AnchoringProfileID = "anchoring"
+
+// anchoringBindingDetail names the anchoring binding a bundle records (its "anchoring" trust assumption: profile name and detail), so a skipped
+// L0 anchor check says what the bundle's anchors stood on instead of only that L0 confirmed nothing. A bundle that records none says so.
+func anchoringBindingDetail(bundle *evidence.EvidenceBundle) string {
+	if bundle != nil {
+		for _, ta := range bundle.TrustAssumptions {
+			if ta.ProfileID != AnchoringProfileID {
+				continue
+			}
+			name := strings.TrimSpace(ta.ProfileName)
+			if name == "" {
+				name = ta.ProfileID
+			}
+			if d := strings.TrimSpace(ta.Detail); d != "" {
+				return fmt.Sprintf("its anchoring binding is %s (%s)", name, d)
+			}
+			return fmt.Sprintf("its anchoring binding is %s", name)
+		}
+	}
+	return "it records no anchoring binding"
+}
+
 func (r *Report) checkL0Anchor(ctx context.Context, bundle *evidence.EvidenceBundle, anchored bool, confirmer L0AnchorConfirmer) bool {
 	if !anchored {
-		r.add("l0_anchor", CheckSkip, "bundle is not anchored")
+		r.add("l0_anchor", CheckSkip, "bundle is not anchored; "+anchoringBindingDetail(bundle))
 		return false
 	}
 	if confirmer == nil {
@@ -883,6 +951,10 @@ func (r *Report) checkL0Anchor(ctx context.Context, bundle *evidence.EvidenceBun
 // verify fails the check with its reason, and governance stays at G1. LIVE: otherwise an injected confirmer re-reads the proof from its
 // source (source live-query). It returns whether the proofs are confirmed and whether the embedded route confirmed them.
 func (r *Report) checkExternalProof(ctx context.Context, bundle *evidence.EvidenceBundle, opts Options) (confirmed, embedded bool) {
+	if detail, withheld := notCheckedWithheld(bundle, evidence.MemberExternalProofs); withheld {
+		r.add("external_proof", CheckSkip, detail+": no external proof is confirmed")
+		return false, false
+	}
 	if len(bundle.ExternalProofs) == 0 {
 		r.add("external_proof", CheckSkip, "bundle references no external proof")
 		return false, false
@@ -948,7 +1020,7 @@ func (r *Report) finalizeLevels(proof assurance.ProofLevel, gov assurance.Govern
 	r.AssuranceMultiplier = class.Multiplier()
 	r.Tier = proof.String() + "/" + gov.String()
 
-	verified := !r.hasFailures()
+	verified := !r.hasFailures() && !r.sealUnchecked
 	if require != nil {
 		met := proof >= require.Proof && gov >= require.Governance
 		r.RequireMet = &met

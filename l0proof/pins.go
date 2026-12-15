@@ -74,6 +74,7 @@ func clonePin(p *consensus.Pin) consensus.Pin {
 	for i, v := range p.Validators.Validators {
 		q.Validators.Validators[i] = consensus.Validator{PubKey: append(Bytes(nil), v.PubKey...), VotingPower: v.VotingPower}
 	}
+	q.Refreshes = append([]string(nil), p.Refreshes...)
 	return q
 }
 

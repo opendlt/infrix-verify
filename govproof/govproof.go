@@ -26,7 +26,6 @@ package govproof
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -66,7 +65,20 @@ type KeyPage struct {
 	AcceptThreshold uint64
 	Version         uint64
 	KeyHashes       [][]byte
+	// Delegates are the key books the page's entries delegate to (an entry's Delegate), lower case as proven: actor::has_key reads them
+	// (infrix-core L3196). A delegate is never a key of the page: KeyHashes and Has count keys only.
+	Delegates []string
 }
+
+// KeyBook is what a verified key-book proof establishes: the book's page count, so every page index past it is proven absent (infrix-core L3196).
+type KeyBook struct {
+	URL       string
+	PageCount uint64
+}
+
+// KeyBookProof proves a key book's state at a Directory-certified block under the pin: the same layout as a KeyPageProof (both forms), with Page
+// labelling the key book's URL and PageState carrying the book's state.
+type KeyBookProof = KeyPageProof
 
 // Has reports whether the page lists the key hash.
 func (p *KeyPage) Has(keyHash []byte) bool {
@@ -80,18 +92,22 @@ func (p *KeyPage) Has(keyHash []byte) bool {
 
 // KeyPageResult is the verdict on a key-page proof. Verified is true only when every link was checked; otherwise Reason names the first that failed.
 type KeyPageResult struct {
-	Verified        bool
-	Reason          string
-	Pin             string
-	PinOverridden   bool
+	Verified      bool
+	Reason        string
+	Pin           string
+	PinOverridden bool
 	// Form is FormLedger or FormDirectoryRoot.
 	Form            string
 	Page            KeyPage
-	Partition       string // the partition's system ledger URL
-	Height          uint64 // the partition block, read from the proven ledger (or, in the directory-root form, from the partition's anchor)
-	BlockTime       int64  // the partition block's time (Unix seconds), read from the proven ledger; 0 and named in Unproven when not proven
-	RootAnchor      []byte // the partition's root-chain anchor at that block, read from the proven ledger (or, in the directory-root form, from the partition anchor)
+	Book            KeyBook // set by VerifyKeyBook (a key-book proof); a key-page proof leaves it empty
+	Partition       string  // the partition's system ledger URL
+	Height          uint64  // the partition block, read from the proven ledger (or, in the directory-root form, from the partition's anchor)
+	BlockTime       int64   // the partition block's time (Unix seconds), read from the proven ledger; 0 and named in Unproven when not proven
+	RootAnchor      []byte  // the partition's root-chain anchor at that block, read from the proven ledger (or, in the directory-root form, from the partition anchor)
 	DirectoryHeight int64
+	// RefreshedFrom is the incarnation the proof was captured under when it was certified through a root-history link under a pin that refreshes
+	// it (infrix-core L3077); empty when it was certified under the pin it was captured under.
+	RefreshedFrom string
 	// HeightProvenBy names what proves Height in the directory-root form (HeightByPartitionAnchor); empty in the ledger form, where the proven
 	// ledger states it.
 	HeightProvenBy string
@@ -126,6 +142,51 @@ func limits(opts l0proof.Options) *l0proof.Limits {
 
 // VerifyKeyPage checks every link of a key-page proof against the verifier's pin. It never panics and never credits a partial proof.
 func VerifyKeyPage(p *KeyPageProof, opts l0proof.Options) KeyPageResult {
+	var kp KeyPage
+	res := verifyAccountProof(p, opts, "key page", func(main []byte) (string, error) {
+		page, err := l0proof.DecodeKeyPage(main)
+		if err != nil {
+			return "", err
+		}
+		kp = KeyPage{URL: page.URL, AcceptThreshold: page.AcceptThreshold, Version: page.Version}
+		for _, k := range page.Keys {
+			// a delegate-only entry is not a key of this page and is never counted as one
+			if len(k.PublicKeyHash) > 0 {
+				kp.KeyHashes = append(kp.KeyHashes, k.PublicKeyHash)
+			}
+			if k.Delegate != "" {
+				kp.Delegates = append(kp.Delegates, k.Delegate)
+			}
+		}
+		return page.URL, nil
+	})
+	if res.Verified {
+		res.Page = kp
+	}
+	return res
+}
+
+// VerifyKeyBook checks every link of a key-book proof against the verifier's pin, exactly as VerifyKeyPage checks a page, and establishes the
+// book's page count (infrix-core L3196: a page index past it is proven absent). It never panics and never credits a partial proof.
+func VerifyKeyBook(p *KeyBookProof, opts l0proof.Options) KeyPageResult {
+	var kb KeyBook
+	res := verifyAccountProof(p, opts, "key book", func(main []byte) (string, error) {
+		book, err := l0proof.DecodeKeyBook(main)
+		if err != nil {
+			return "", err
+		}
+		kb = KeyBook{URL: book.URL, PageCount: book.PageCount}
+		return book.URL, nil
+	})
+	if res.Verified {
+		res.Book = kb
+	}
+	return res
+}
+
+// verifyAccountProof checks every link of a key-page or key-book proof against the verifier's pin; decode reads the account's main state and
+// answers its URL, which must be the label. The caller records what the account establishes when the result is verified.
+func verifyAccountProof(p *KeyPageProof, opts l0proof.Options, kind string, decode func(main []byte) (string, error)) KeyPageResult {
 	var res KeyPageResult
 	pin, overridden, err := selectPin(opts)
 	if err != nil {
@@ -133,9 +194,9 @@ func VerifyKeyPage(p *KeyPageProof, opts l0proof.Options) KeyPageResult {
 	}
 	res.Pin, res.PinOverridden = pin.ID(), overridden
 	if p == nil {
-		return failKP(res, "no key-page proof")
+		return failKP(res, "no %s proof", kind)
 	}
-	if p.Incarnation != res.Pin {
+	if p.Incarnation != res.Pin && !pin.RefreshesIncarnation(p.Incarnation) {
 		return failKP(res, "the key-page proof was captured under incarnation %q, not the verifier's pin %q (%s)", p.Incarnation, res.Pin, pin.Network)
 	}
 	lim := limits(opts)
@@ -145,19 +206,12 @@ func VerifyKeyPage(p *KeyPageProof, opts l0proof.Options) KeyPageResult {
 	if err != nil {
 		return failKP(res, "page state: %v", err)
 	}
-	page, err := l0proof.DecodeKeyPage(p.PageState.MainState)
+	accountURL, err := decode(p.PageState.MainState)
 	if err != nil {
 		return failKP(res, "page state: %v", err)
 	}
-	var keyHashes [][]byte
-	for _, k := range page.Keys {
-		// a delegate-only entry is not a key of this page and is never counted
-		if len(k.PublicKeyHash) > 0 {
-			keyHashes = append(keyHashes, k.PublicKeyHash)
-		}
-	}
-	if !strings.EqualFold(page.URL, ps.URL) || !strings.EqualFold(page.URL, p.Page) {
-		return failKP(res, "the proof proves key page %s, not %s", page.URL, p.Page)
+	if !strings.EqualFold(accountURL, ps.URL) || !strings.EqualFold(accountURL, p.Page) {
+		return failKP(res, "the proof proves %s %s, not %s", kind, accountURL, p.Page)
 	}
 	// the page hands nothing up the proof, so its chain index is fixed; the ledger hands up its root chain, which is the fourth of a system ledger's
 	// chains in the order hashChains hashes them (the chain set sorted by name; measured on the simulator's BVN ledger and Kermit's Directory ledger)
@@ -165,7 +219,7 @@ func VerifyKeyPage(p *KeyPageProof, opts l0proof.Options) KeyPageResult {
 		return failKP(res, "the page proof names chain %d; it hands no chain up and must name 0", p.PageState.Chain)
 	}
 	if p.PartitionAnchor != nil || emptyAccountProof(&p.LedgerState) {
-		return verifyAtDirectoryRoot(p, res, pin, lim, ps, page, keyHashes)
+		return verifyAtDirectoryRoot(p, res, pin, lim, ps, opts)
 	}
 	if p.Partition != "" {
 		return failKP(res, "the ledger form names no partition label (the proven ledger names the partition); this proof names %q", p.Partition)
@@ -191,23 +245,18 @@ func VerifyKeyPage(p *KeyPageProof, opts l0proof.Options) KeyPageResult {
 		return failKP(res, "the proof is labelled height %d but the proven ledger is at block %d", p.Height, ledger.Index)
 	}
 
-	// the BPT root reaches the Directory root, which the pinned validators certified
-	dirRoot, err := directoryRoot(&p.Directory, ps.Root, lim)
+	// the BPT root reaches the Directory root, which the pinned validators certified: through the proof's own hop and trace, or, for a proof
+	// captured under an incarnation the pin refreshes, through a root-history link from the same element (l0proof.CertifyDirectory, L3077)
+	cert, err := l0proof.CertifyDirectory(pin, "the key-page proof", p.Incarnation, &p.Directory, p.Consensus, ps.Root, opts)
 	if err != nil {
 		return failKP(res, "%v", err)
 	}
-	last, err := consensus.VerifyTrace(pin, p.Consensus, lim.Consensus)
-	if err != nil {
-		return failKP(res, "consensus: %v", err)
-	}
-	if !bytes.Equal(last.Header.AppHash, dirRoot) {
-		return failKP(res, "the Directory root %X is not the AppHash %X of the certified header at height %d", dirRoot, []byte(last.Header.AppHash), last.Header.Height)
-	}
+	last := cert.Header
+	res.RefreshedFrom = cert.RefreshedFrom
 	res.Verified = true
 	res.Form = FormLedger
-	res.Page = KeyPage{URL: page.URL, AcceptThreshold: page.AcceptThreshold, Version: page.Version, KeyHashes: keyHashes}
 	res.Partition, res.Height, res.BlockTime = ledger.URL, ledger.Index, ledger.Time
-	res.RootAnchor = append([]byte(nil), p.LedgerState.Chains[p.LedgerState.Chain]...)
+	res.RootAnchor = append([]byte(nil), ls.ChainAnchor...)
 	res.DirectoryHeight = last.Header.Height
 	return res
 }
@@ -220,29 +269,6 @@ func isPartitionLedger(u string) bool {
 	}
 	id := strings.TrimSuffix(strings.TrimPrefix(s, "acc://"), ".acme/ledger")
 	return id != "" && !strings.ContainsAny(id, "/.")
-}
-
-// directoryRoot applies the Directory hop to a partition value (a root or BPT anchor) and returns the Directory BPT root, with l0proof's rules: the hop
-// ends in the Directory ledger's named chain, and that account is the Directory's system ledger.
-func directoryRoot(h *l0proof.DirectoryHop, start []byte, lim *l0proof.Limits) ([]byte, error) {
-	rootAnchor, err := h.AnchorPath.Apply(start, lim.MaxPathSteps)
-	if err != nil {
-		return nil, fmt.Errorf("directory anchor path: %v", err)
-	}
-	st, err := h.Ledger.State(lim)
-	if err != nil {
-		return nil, fmt.Errorf("directory ledger: %v", err)
-	}
-	if !bytes.Equal(h.Ledger.Chains[h.Ledger.Chain], rootAnchor) {
-		return nil, fmt.Errorf("the Directory root anchor %X is not the Directory ledger's chain %d anchor", rootAnchor, h.Ledger.Chain)
-	}
-	if !strings.EqualFold(st.URL, l0proof.DirectoryLedgerURL) {
-		return nil, fmt.Errorf("the directory hop ends in %s, not the Directory ledger %s", st.URL, l0proof.DirectoryLedgerURL)
-	}
-	if st.Type != accountTypeSystemLedger {
-		return nil, fmt.Errorf("the Directory ledger is type %d, not a system ledger", st.Type)
-	}
-	return st.Root, nil
 }
 
 // ApprovalTag opens the governance WriteData's single data item: ApprovalTag ‖ planHash (32 bytes) ‖ bundleID.
@@ -383,12 +409,13 @@ func VerifyGovernance(g *GovernanceExecution, exp GovernanceExpectation, opts l0
 	return GovernanceResult{Verified: true, Pin: chain.Pin, TxHash: chain.TxHash, Height: kp.Height, Signers: len(seen), Threshold: kp.Page.AcceptThreshold}
 }
 
-// checkSignature verifies one accepted signature the way Accumulate's executor does (protocol.ED25519Signature.Verify through verifySig): ED25519 over
-// SHA-256(SHA-256(metadata) ‖ txHash), the metadata being the signature with its value and transaction hash cleared. The signer must be the proven page at
-// its proven version, the vote an acceptance, and the key on the page. It returns the key's hash (protocol.PublicKeyHash for ED25519: SHA-256 of the key).
+// checkSignature verifies one accepted signature the way Accumulate's executor does (protocol.<Type>Signature.Verify through verifySig), for every
+// user signature type an approval and its governance half may be signed as (VerifyUserSignature over SHA-256 of the metadata, the metadata being the
+// signature with its value and transaction hash cleared). The signer must be the proven page at its proven version, the vote an acceptance, and the
+// key on the page by the hash Accumulate computes for the type. It returns the key's hash (protocol.PublicKeyHash: KeyHash).
 // Accumulate also accepts a signature over the initiator's merkle hash; a capture records the metadata form, and this verifier credits only that form.
 func checkSignature(raw []byte, txHash []byte, page *KeyPage) ([]byte, error) {
-	s, err := decodeED25519Signature(raw)
+	s, err := decodeUserSignature(raw)
 	if err != nil {
 		return nil, err
 	}
@@ -405,13 +432,15 @@ func checkSignature(raw []byte, txHash []byte, page *KeyPage) ([]byte, error) {
 		return nil, errors.New("the signature names a different transaction")
 	}
 	md := sha256.Sum256(s.Metadata)
-	msg := sha256.Sum256(append(md[:], txHash...))
-	if !ed25519.Verify(s.PublicKey, msg[:], s.Signature) {
-		return nil, errors.New("the ED25519 signature does not verify over the transaction")
+	if err := VerifyUserSignature(s.Type, s.PublicKey, s.Signature, md[:], txHash, s.Timestamp); err != nil {
+		return nil, fmt.Errorf("%w over the transaction", err)
 	}
-	kh := sha256.Sum256(s.PublicKey)
-	if !page.Has(kh[:]) {
-		return nil, fmt.Errorf("key %X is not on the proven page %s", kh[:], page.URL)
+	kh, err := KeyHash(s.Type, s.PublicKey)
+	if err != nil {
+		return nil, err
 	}
-	return kh[:], nil
+	if !page.Has(kh) {
+		return nil, fmt.Errorf("%s key %X is not on the proven page %s", s.Type, kh, page.URL)
+	}
+	return kh, nil
 }
